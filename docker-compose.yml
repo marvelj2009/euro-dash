@@ -1,0 +1,93 @@
+version: "3.9"
+
+services:
+  # ── PostgreSQL ────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: eurusd_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: eurusd_bot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trader -d eurusd_bot"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ─────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: eurusd_redis
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # ── FastAPI Backend ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: eurusd_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://trader:${POSTGRES_PASSWORD:-password}@postgres:5432/eurusd_bot
+      REDIS_URL: redis://redis:6379
+      MT5_LOGIN_EXNESS: ${MT5_LOGIN_EXNESS}
+      MT5_PASSWORD_EXNESS: ${MT5_PASSWORD_EXNESS}
+      MT5_SERVER_EXNESS: ${MT5_SERVER_EXNESS:-Exness-MT5Real}
+      MT5_LOGIN_FUNDEDNEXT: ${MT5_LOGIN_FUNDEDNEXT:-0}
+      MT5_PASSWORD_FUNDEDNEXT: ${MT5_PASSWORD_FUNDEDNEXT:-}
+      MT5_SERVER_FUNDEDNEXT: ${MT5_SERVER_FUNDEDNEXT:-FundedNext-Server}
+      ACTIVE_ACCOUNT: ${ACTIVE_ACCOUNT:-exness}
+      SECRET_KEY: ${SECRET_KEY:-change-me}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    networks:
+      - bot_network
+
+  # ── React Frontend ────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: eurusd_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    environment:
+      VITE_API_URL: http://localhost:8000
+      VITE_WS_URL: ws://localhost:8000/ws/live
+    depends_on:
+      - backend
+    networks:
+      - bot_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  bot_network:
+    driver: bridge
